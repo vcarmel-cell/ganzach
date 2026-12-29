@@ -11,6 +11,8 @@ import {
   getStorage, ref, uploadBytesResumable, uploadBytes, getDownloadURL, deleteObject
 } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-storage.js";
 import { firebaseConfig } from "./firebase-config.js";
+import { createCatalog } from "./catalog.js";
+let cat;
 
 const fb = initializeApp(firebaseConfig);
 const auth = getAuth(fb);
@@ -72,12 +74,13 @@ function errMsg(e) {
 }
 
 /* ---------------- dialog ---------------- */
-function ask({ title, body = "", ok = "אישור", danger = false, focus = true }) {
+function ask({ title, body = "", ok = "אישור", danger = false, focus = true, wide = false }) {
   const dlg = $("#dlg");
   $("#dlgTitle").textContent = title;
   $("#dlgBody").innerHTML = body;
   $("#dlgOk").textContent = ok;
   dlg.classList.toggle("danger", danger);
+  dlg.classList.toggle("wide", wide);
   dlg.returnValue = "";
   return new Promise((resolve) => {
     const onClose = () => {
@@ -215,6 +218,7 @@ function startApp() {
     $("#orgName").textContent = n; document.title = n ? `גנזך · ${n}` : "גנזך · ארכיון תמונות ומסמכים";
     if (S.route.view === "settings") renderMain();
   }, () => {}));
+  S.unsubs.push(...cat.subscribe(() => { renderSidebar(); if (cat.isCatView(S.route.view)) renderMain(); }));
   if (isAdmin()) {
     S.unsubs.push(onSnapshot(collection(db, "members"), (qs) => {
       S.members = qs.docs.map((d) => ({ email: d.id, ...d.data() }));
@@ -229,12 +233,14 @@ function startApp() {
 function onRoute() {
   const h = location.hash.replace(/^#\/?/, "");
   const [view, id] = h.split("/");
-  const valid = ["recent", "images", "docs", "trash", "members", "activity", "settings", "f"];
+  const valid = ["recent", "images", "docs", "trash", "members", "activity", "settings", "cat", "loans", "labels"];
   let r = { view: "root", id: null };
   if (view === "f" && id) r = { view: "folder", id: decodeURIComponent(id) };
+  else if ((view === "c" || view === "i") && id) r = { view, id: decodeURIComponent(id) };
   else if (valid.includes(view)) r = { view, id: null };
   if (["members", "activity", "settings"].includes(r.view) && !isAdmin()) r = { view: "root", id: null };
   if (r.view === "trash" && !canEdit()) r = { view: "root", id: null };
+  if (S.route.view !== r.view || S.route.id !== r.id) { if (S.drawerId) closeDrawer(); }
   S.route = r; S.selected.clear(); S.shown = 200;
   if (r.view === "folder") { let p = S.folders.get(r.id); while (p?.parentId) { S.openFolders.add(p.parentId); p = S.folders.get(p.parentId); } }
   closeSidebar();
@@ -269,6 +275,7 @@ function folderCounts() {
 function allTags() {
   const m = new Map();
   for (const f of liveFiles()) for (const t of f.tags || []) m.set(t, (m.get(t) || 0) + 1);
+  cat?.addTagCounts(m);
   return [...m.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "he"));
 }
 const yearOf = (f) => (f.docDate ? f.docDate.slice(0, 4) : String(new Date(ms(f.uploadedAt)).getFullYear()));
@@ -301,7 +308,11 @@ function renderAll() { renderSidebar(); renderMain(); if (S.drawerId) renderDraw
 function renderSidebar() {
   const r = S.route;
   $$(".nav a").forEach((a) => a.classList.toggle("active",
-    (a.dataset.nav === "root" && r.view === "root" && !isFiltering()) || a.dataset.nav === r.view));
+    (a.dataset.nav === "root" && r.view === "root" && !isFiltering()) || a.dataset.nav === r.view || (a.dataset.nav === "cat" && (r.view === "c" || r.view === "i"))));
+  const lc = cat.loanCount(), od = cat.overdueCount();
+  $("#loanCount").textContent = lc ? (od ? `${lc} · ${od} באיחור` : lc) : "";
+  $("#loanCount").classList.toggle("late-txt", od > 0);
+  $("#labelCount").textContent = cat.labelCount() || "";
   const counts = folderCounts();
   const tree = (pid, depth) => childFolders(pid).map((f) => {
     const kids = childFolders(f.id).length > 0;
@@ -338,6 +349,7 @@ function renderCrumbs() {
   const v = S.route.view; const sep = icon("chev-l");
   const titles = { recent: "הועלו לאחרונה", images: "תמונות", docs: "מסמכים", trash: "סל מחזור", members: "משתמשים והרשאות", activity: "יומן פעולות", settings: "הגדרות" };
   let html;
+  if (cat.isCatView(v)) { $("#crumbs").innerHTML = cat.crumbs(S.route); return; }
   if (v === "folder") {
     const path = folderPath(S.route.id);
     html = `<a href="#/">הארכיון</a>` + path.map((f, i) => sep + (i === path.length - 1 ? `<span>${esc(f.name)}</span>` : `<a href="${folderHash(f.id)}">${esc(f.name)}</a>`)).join("");
@@ -389,6 +401,7 @@ function renderMain() {
   if (v === "members") return renderMembers(c);
   if (v === "activity") return renderActivity(c);
   if (v === "settings") return renderSettings(c);
+  if (cat.isCatView(v)) { $("#bulkbar").hidden = true; return cat.render(c, S.route); }
 
   if (v === "folder" && !S.folders.has(S.route.id)) {
     c.innerHTML = `<div class="empty">${icon("folder")}<h3>התיקייה לא נמצאה</h3><p>ייתכן שנמחקה.</p><a class="btn" href="#/">חזרה לארכיון</a></div>`; return;
@@ -406,7 +419,7 @@ function renderMain() {
         folders = [...S.folders.values()].filter((f) => (!scope || scope.has(f.id)) && words.every((w) => norm(f.name).includes(w)));
     } else {
       folders = childFolders(fid);
-      files = liveFiles().filter((f) => (f.folderId || null) === fid);
+      files = liveFiles().filter((f) => (f.folderId || null) === fid && !(fid === null && f.linkId));
     }
     files = sortFiles(files);
   } else if (v === "recent") {
@@ -433,7 +446,9 @@ function renderMain() {
     else html += `<table class="table"><thead><tr><th style="width:32px"><input type="checkbox" id="selAll" aria-label="בחירת הכל"></th><th>שם</th>${showFolder ? `<th class="hide-sm">תיקייה</th>` : ""}<th class="hide-sm">תגיות</th><th class="hide-sm">תאריך מסמך</th><th class="hide-sm">הועלה</th><th class="hide-sm">גודל</th></tr></thead><tbody>${shown.map((f) => rowHTML(f, showFolder)).join("")}</tbody></table>`;
     if (files.length > S.shown) html += `<div class="more"><button class="btn" id="showMore">הצגת עוד ${Math.min(200, files.length - S.shown)}</button></div>`;
   }
-  if (!folders.length && !files.length) {
+  const catN = filtering && S.search.trim() && (v === "root" || v === "folder") ? cat.countMatches() : 0;
+  if (catN) html = `<div class="hint-bar">${icon("box")}<span>נמצאו גם ${catN.toLocaleString("he-IL")} רשומות בקטלוג הפיזי</span><a class="btn sm" href="#/cat">הצגה</a></div>` + html;
+  if (!folders.length && !files.length && !catN) {
     if (filtering) html = `<div class="empty">${icon("search")}<h3>לא נמצאו תוצאות</h3><p>נסה מילה אחרת או נקה את הסינון.</p></div>`;
     else if (v === "trash") html = `<div class="empty">${icon("trash")}<h3>הסל ריק</h3></div>`;
     else if (v === "root" || v === "folder") html = `<div class="empty">${icon(v === "folder" ? "folder" : "home")}<h3>${v === "folder" ? "התיקייה ריקה" : "הארכיון עדיין ריק"}</h3><p>${canEdit() ? "גרור לכאן קבצים, או השתמש בכפתור ההעלאה." : "עוד לא הועלו קבצים."}</p>${canEdit() ? `<button class="btn primary" data-action="upload">${icon("upload")}העלאת קבצים</button>` : ""}</div>`;
@@ -478,6 +493,11 @@ function renderDrawer() {
     if (f.kind === "image") a.push(`<button class="btn sm" data-d="zoom">${icon("image")}הגדלה</button>`);
     a.push(`<a class="btn sm" href="${esc(f.url)}" target="_blank" rel="noopener">${icon("open")}פתיחה</a>`);
     a.push(`<button class="btn sm" data-d="download">${icon("download")}הורדה</button>`);
+    if (f.linkId && cat.linkInfo(f.linkId)) {
+      const li = cat.linkInfo(f.linkId);
+      a.push(`<a class="btn sm" href="${li.href}" title="${esc(li.title)}">${icon(li.icon)}${esc(li.label)}</a>`);
+      if (canEdit()) a.push(`<button class="btn sm ghost" data-d="unlink">ביטול שיוך</button>`);
+    } else if (canEdit()) a.push(`<button class="btn sm" data-d="link">${icon("link")}שיוך לקטלוג</button>`);
     if (canEdit()) a.push(`<button class="btn sm danger" data-d="trash">${icon("trash")}לסל</button>`);
   } else {
     if (canEdit()) a.push(`<button class="btn sm" data-d="restore">${icon("restore")}שחזור</button>`);
@@ -550,6 +570,8 @@ $("#dActions").addEventListener("click", async (e) => {
   if (act === "zoom") openLightbox(f.id);
   if (act === "download") downloadFile(f);
   if (act === "trash") await trashFiles([f.id]);
+  if (act === "link") await cat.linkFileTo(f);
+  if (act === "unlink") { try { await updateDoc(doc(db, "files", f.id), { linkId: null }); toast("השיוך בוטל"); } catch (err) { toast(errMsg(err), true); } }
   if (act === "restore") await restoreFiles([f.id]);
   if (act === "purge") { if (await confirmDlg("מחיקה לצמיתות", `הקובץ "${esc(f.name)}" יימחק לצמיתות ולא ניתן יהיה לשחזר אותו.`, "מחיקה")) { await purgeFiles([f.id]); closeDrawer(); } }
 });
@@ -678,7 +700,13 @@ const saveOpen = () => localStorage.setItem("gz.open", JSON.stringify([...S.open
 const MAX = 200 * 1024 * 1024;
 const queue = []; let active = 0;
 function uploadTarget() { return S.route.view === "folder" && S.folders.has(S.route.id) ? S.route.id : null; }
-function enqueue(fileList, folderId = uploadTarget()) {
+function uploadCtx() {
+  const r = S.route; const n = (r.view === "c" || r.view === "i") ? cat.getNode(r.id) : null;
+  if (n) return { folderId: null, linkId: n.id, html: `שחרר כאן כדי לצרף ל<strong>${esc(cat.nodeLabel(n))}</strong>` };
+  return { folderId: uploadTarget(), linkId: null, html: `שחרר כאן כדי להעלות לתיקייה <strong>${esc(folderLabel(uploadTarget()))}</strong>` };
+}
+function enqueue(fileList, ctx = uploadCtx()) {
+  const { folderId, linkId } = ctx;
   if (!canEdit()) return;
   const files = [...fileList].filter((f) => f.size > 0 || f.type);
   if (!files.length) return;
@@ -688,7 +716,7 @@ function enqueue(fileList, folderId = uploadTarget()) {
     li.innerHTML = `<div class="row"><span>${esc(file.name)}</span><span class="st">ממתין</span></div><div class="pb"><i></i></div>`;
     $("#queueList").prepend(li);
     if (file.size > MAX) { li.classList.add("err"); $(".st", li).textContent = "גדול מ-200MB"; continue; }
-    queue.push({ file, folderId, li });
+    queue.push({ file, folderId, linkId, li });
   }
   updateQueueTitle(); pump();
 }
@@ -699,7 +727,7 @@ function updateQueueTitle() {
 function pump() { while (active < 3 && queue.length) { active++; uploadOne(queue.shift()).finally(() => { active--; updateQueueTitle(); pump(); }); } updateQueueTitle(); }
 $("#queueClose").addEventListener("click", () => { if (!queue.length && !active) { $("#queue").hidden = true; $("#queueList").innerHTML = ""; } else toast("ההעלאה עדיין בתהליך"); });
 
-async function uploadOne({ file, folderId, li }) {
+async function uploadOne({ file, folderId, linkId, li }) {
   const st = $(".st", li); const bar = $(".pb i", li);
   const id = doc(collection(db, "files")).id;
   const safe = file.name.replace(/[\/\\#?\[\]*]/g, "_").slice(0, 180) || "file";
@@ -724,7 +752,7 @@ async function uploadOne({ file, folderId, li }) {
     await setDoc(doc(db, "files", id), {
       name: file.name, folderId: folderId || null, mime: file.type || "", kind, size: file.size, path, url, thumbPath, thumbUrl,
       width: thumb?.w || null, height: thumb?.h || null, tags: [], description: "", docDate,
-      uploadedBy: S.email, uploaderName: displayName(), uploadedAt: serverTimestamp(), deleted: false
+      uploadedBy: S.email, uploaderName: displayName(), uploadedAt: serverTimestamp(), deleted: false, linkId: linkId || null
     });
     li.classList.add("done"); st.textContent = "הועלה"; bar.style.width = "100%";
     uploadedBatch.push(file.name); flushUploadLog();
@@ -771,7 +799,7 @@ let dragDepth = 0;
 const isFileDrag = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
 window.addEventListener("dragenter", (e) => {
   if (!isFileDrag(e) || !canEdit() || $("#appView").hidden) return;
-  dragDepth++; $("#dzFolder").textContent = folderLabel(uploadTarget()); $("#dropzone").hidden = false;
+  dragDepth++; $("#dzText").innerHTML = uploadCtx().html; $("#dropzone").hidden = false;
 });
 window.addEventListener("dragleave", (e) => { if (!isFileDrag(e)) return; dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) $("#dropzone").hidden = true; });
 window.addEventListener("dragover", (e) => { if (isFileDrag(e) || e.dataTransfer?.types.includes("application/x-gz")) e.preventDefault(); });
@@ -829,7 +857,13 @@ document.addEventListener("click", async (e) => {
   if (fo) { clearFilterState(); go(folderHash(fo.dataset.folder)); return; }
 
   const tag = e.target.closest("[data-tag]");
-  if (tag) { const t = tag.dataset.tag; S.tags.has(t) ? S.tags.delete(t) : S.tags.add(t); if (!["root", "folder", "recent", "images", "docs"].includes(S.route.view)) go("#/"); else renderAll(); closeSidebar(); return; }
+  if (tag) {
+    const t = tag.dataset.tag; S.tags.has(t) ? S.tags.delete(t) : S.tags.add(t);
+    const v = S.route.view;
+    if (["root", "folder", "recent", "images", "docs", "cat", "c"].includes(v)) renderAll();
+    else go(cat.isCatView(v) ? "#/cat" : "#/");
+    closeSidebar(); return;
+  }
   const untag = e.target.closest("[data-untag]");
   if (untag) { S.tags.delete(untag.dataset.untag); renderAll(); return; }
   if (e.target.id === "clearFilters") { clearFilterState(); renderAll(); return; }
@@ -882,7 +916,10 @@ $("#searchInput").addEventListener("input", (e) => {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => {
     S.search = e.target.value; S.shown = 200;
-    if (!["root", "folder", "recent", "images", "docs", "trash"].includes(S.route.view)) { go("#/"); return; }
+    const v = S.route.view;
+    if (v === "cat" || v === "c") { renderAll(); return; }
+    if (cat.isCatView(v)) { go("#/cat"); return; }
+    if (!["root", "folder", "recent", "images", "docs", "trash"].includes(v)) { go("#/"); return; }
     renderAll();
   }, 180);
 });
@@ -955,7 +992,9 @@ const ACT_LABEL = {
   upload: "העלאה", edit: "עריכת פרטים", move: "העברה", trash: "העברה לסל", restore: "שחזור", purge: "מחיקה לצמיתות",
   "folder-create": "יצירת תיקייה", "folder-edit": "עריכת תיקייה", "folder-delete": "מחיקת תיקייה",
   "member-add": "הוספת משתמש", "member-role": "שינוי הרשאה", "member-disable": "השבתת משתמש", "member-enable": "הפעלת משתמש", "member-remove": "הסרת משתמש",
-  settings: "עדכון הגדרות"
+  settings: "עדכון הגדרות", link: "שיוך קובץ לקטלוג",
+  "cat-create": "קטלוג: יצירה", "cat-edit": "קטלוג: עריכה", "cat-move": "קטלוג: העברה", "cat-delete": "קטלוג: מחיקה",
+  "cat-import": "קטלוג: ייבוא מאקסל", "loan-out": "השאלה", "loan-return": "החזרה מהשאלה"
 };
 function renderActivity(c) {
   if (!S.actUnsub) {
@@ -1010,3 +1049,8 @@ function renderSettings(c) {
     a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 3000);
   });
 }
+
+cat = createCatalog({
+  db, S, $, $$, esc, icon, norm, ms, fmtDate, fmtDateTime, fmtDocDate, toast, errMsg, ask, confirmDlg, logActivity,
+  canEdit, isAdmin, displayName, go, KIND, fmtSize, folderLabel, clearFilterState
+});
