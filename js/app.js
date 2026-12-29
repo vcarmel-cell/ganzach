@@ -163,15 +163,18 @@ async function enter(u) {
   if (!u.emailVerified) { showAuth("verifyBox"); return; }
   const mref = doc(db, "members", S.email);
   try {
-    let snap = await getDoc(mref);
+    // A token issued before the email was verified still says email_verified=false; the rules need a fresh one.
+    const tr = await u.getIdTokenResult();
+    if (!tr.claims.email_verified) await u.getIdToken(true);
+    let snap = await getDoc(mref); let bootErr = null;
     if (!snap.exists() || !snap.data().active) {
       // Only the bootstrap owner is allowed by the rules to create their own admin record.
       try {
         await setDoc(mref, { role: "admin", active: true, name: u.displayName || "", addedAt: serverTimestamp(), addedBy: S.email });
         snap = await getDoc(mref);
-      } catch { /* not the owner */ }
+      } catch (e) { bootErr = e; console.warn("bootstrap", e); }
     }
-    if (!snap.exists() || !snap.data().active) { showAuth("noAccessBox"); return; }
+    if (!snap.exists() || !snap.data().active) { showAuth("noAccessBox", bootErr && bootErr.code !== "permission-denied" ? errMsg(bootErr) : ""); return; }
     S.member = snap.data();
     if (!S.member.name && u.displayName) S.member.name = u.displayName;
     updateDoc(mref, { lastSeen: serverTimestamp(), ...(snap.data().name ? {} : { name: u.displayName || "" }) }).catch(() => {});
