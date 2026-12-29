@@ -60,6 +60,8 @@ label select { width: 100%; }
 .brand-lg { display: flex; gap: 12px; align-items: center; margin-bottom: 18px; }
 .brand-lg strong { font-family: "Frank Ruhl Libre", serif; font-size: 1.6rem; display: block; line-height: 1.1; }
 .brand-lg span { color: var(--muted); font-size: .92rem; }
+.brand-lg .logo { width: 100%; max-width: 300px; height: auto; margin-inline: auto; display: block; }
+.brand-lg:has(.logo) { justify-content: center; }
 .auth-form { display: grid; gap: 12px; }
 .auth-form h1 { margin: 0 0 4px; font-size: 1.4rem; }
 .auth-form p { margin: 0; }
@@ -74,6 +76,8 @@ label select { width: 100%; }
 .topbar { grid-column: 1 / -1; display: flex; align-items: center; gap: 16px; padding: 0 16px; background: var(--ink); color: #f2efe8; }
 .brand { display: flex; align-items: center; gap: 10px; color: inherit; text-decoration: none; min-width: calc(var(--side-w) - 32px); }
 .brand strong { font-family: "Frank Ruhl Libre", serif; font-size: 1.3rem; display: block; line-height: 1; }
+.logo-chip { background: #fff; border-radius: 3px; padding: 3px 8px; display: flex; flex: none; }
+.logo-chip img { height: 38px; width: auto; display: block; }
 .brand small { color: #b8b3a8; font-size: .8rem; display: block; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .search { flex: 1; max-width: 640px; position: relative; }
 .search svg { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); color: #8c93a1; }
@@ -273,6 +277,8 @@ label select { width: 100%; }
   .app { grid-template-columns: 1fr; }
   .only-mobile { display: inline-grid; }
   .brand { min-width: 0; }
+  .logo-chip { padding: 2px 5px; }
+  .logo-chip img { height: 30px; }
   .brand small, .user-meta { display: none; }
   .topbar { gap: 8px; padding: 0 8px; }
   .sidebar { position: fixed; top: var(--top-h); right: 0; bottom: 0; width: 280px; z-index: 25; transform: translateX(100%); transition: transform .2s; box-shadow: var(--shadow); }
