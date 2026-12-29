@@ -154,7 +154,7 @@ $("[data-retry]").addEventListener("click", () => enter(auth.currentUser));
 $$("[data-logout]").forEach((b) => b.addEventListener("click", () => signOut(auth)));
 
 onAuthStateChanged(auth, (u) => {
-  if (!u) { teardown(); S.user = null; S.email = ""; showAuth("loginForm"); return; }
+  if (!u) { teardown(); S.user = null; S.email = ""; S.member = null; showAuth("loginForm"); return; }
   enter(u);
 });
 
@@ -185,7 +185,7 @@ async function enter(u) {
   }
 }
 
-function teardown() { S.unsubs.forEach((f) => f()); S.unsubs = []; S.folders.clear(); S.files.clear(); S.member = null; }
+function teardown() { S.unsubs.forEach((f) => f()); S.unsubs = []; S.folders.clear(); S.files.clear(); S.members = []; }
 
 /* ---------------- app start ---------------- */
 let started = false;
